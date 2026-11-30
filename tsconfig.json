@@ -14,7 +14,8 @@
     "sourceMap": true,
     "baseUrl": ".",
     "lib": ["es7"],
-    "preserveSymlinks": true
+    "preserveSymlinks": true,
+    "skipLibCheck": true
   },
   "include": [
     "src/**/*"
