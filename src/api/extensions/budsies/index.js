@@ -613,22 +613,22 @@ module.exports = ({ config, db }) => {
     })
   });
 
-  budsiesApi.get('/shipping-estimate', (req, res) => {
+  budsiesApi.get('/shipping-and-tax-rates', (req, res) => {
     const client = Magento2Client(multiStoreConfig(config.magento2.api, req));
 
     client.addMethods('budsies', (restClient) => {
       const module = {};
-      module.getShippingEstimate = function () {
+      module.getShippingAndTaxRates = function () {
         const params = new URLSearchParams();
         ['sku', 'countryId', 'minQty', 'maxQty'].forEach(key => {
           if (req.query[key] !== undefined) params.append(key, req.query[key]);
         });
-        return restClient.get(`/budsies/shipping-estimate?${params.toString()}`);
+        return restClient.get(`/budsies/shipping-and-tax-rates?${params.toString()}`);
       }
       return module;
     });
 
-    client.budsies.getShippingEstimate().then(result => {
+    client.budsies.getShippingAndTaxRates().then(result => {
       apiStatus(res, result, 200);
     }).catch(err => {
       apiStatus(res, err, err.code);
