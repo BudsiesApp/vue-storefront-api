@@ -620,7 +620,7 @@ module.exports = ({ config, db }) => {
       const module = {};
       module.getShippingAndTaxRates = function () {
         const params = new URLSearchParams();
-        ['sku', 'countryId', 'minQty', 'maxQty'].forEach(key => {
+        ['sku', 'countryId', 'minQty', 'maxQty', 'upgradeSku'].forEach(key => {
           if (req.query[key] !== undefined) params.append(key, req.query[key]);
         });
         return restClient.get(`/budsies/shipping-and-tax-rates?${params.toString()}`);
