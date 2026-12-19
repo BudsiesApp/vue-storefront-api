@@ -112,9 +112,12 @@ export const cacheInvalidate = async (config, tag) => {
   if (config.invalidate) {
     const uri = config.invalidate.replace('{{tag}}', tag)
     log(`Invalidating cache... (${uri})`)
-    await rp({
+    const response = await rp({
       uri
     })
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw new Error(`Cache invalidation failed with HTTP ${response.statusCode}`)
+    }
     log('Invalidated cache ✅')
   }
 }
@@ -185,6 +188,7 @@ export const getStoriesWithIdReference = async (db, index, id, uuid) => {
   const response = await db.search({
     index: index,
     size: 1000,
+    seq_no_primary_term: true,
     body: {
       query: {
         constant_score: {
@@ -198,8 +202,12 @@ export const getStoriesWithIdReference = async (db, index, id, uuid) => {
       }
     }
   })
-  const hits = getHits(response)
-  return getHitsAsStories(hits)
+  return getHits(response).hits.map(hit => ({
+    story: hit._source,
+    id: hit._id,
+    seqNo: hit._seq_no,
+    primaryTerm: hit._primary_term
+  }))
 }
 
 export const validateEditor = (config, params) => {

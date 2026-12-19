@@ -17,10 +17,10 @@ function getCacheTagsByStoriesSlugs (slugs) {
   return slugs.map((slug) => `storyblok_${slug}`)
 }
 
-async function indexStory ({ db, config, story }) {
+async function indexStory ({ db, config, story, version }) {
   const transformedStory = transformStory(config.storyblok.storiesIndex, story)
 
-  await db.index(transformedStory)
+  await db.index({ ...transformedStory, ...version })
 
   log(`Story ${story.full_slug} was indexed`)
 }
@@ -113,13 +113,11 @@ const handleHook = async (db, config, params) => {
   const { slugs: updatedStoriesSlugs, uuid } = await handleActionForStory(db, config, id, action, cv, deliveryClient)
   const updatedRelatedStoriesSlugs = await handleActionForRelatedStories(db, config, id, action, cv, uuid, deliveryClient)
 
-  if (updatedRelatedStoriesSlugs.length) {
-    await db.indices.refresh({ index: config.storyblok.storiesIndex })
-  }
+  await db.indices.refresh({ index: config.storyblok.storiesIndex })
 
   await cacheInvalidate(
     config.storyblok,
-    getCacheTagsByStoriesSlugs(
+    action === 'unpublished' || action === 'deleted' ? 'storyblok' : getCacheTagsByStoriesSlugs(
       [
         ...updatedStoriesSlugs,
         ...updatedRelatedStoriesSlugs
@@ -140,7 +138,7 @@ const handleActionForRelatedStories = async (db, config, id, action, cv, uuid, d
 
       while (storiesToIndex.length > 0) {
         const batchStories = storiesToIndex.splice(0, size)
-        const batchSlugs = batchStories.map(story => story.full_slug)
+        const batchSlugs = batchStories.map(({ story }) => story.full_slug)
 
         const response = await deliveryClient.get('cdn/stories', {
           cv,
@@ -153,8 +151,8 @@ const handleActionForRelatedStories = async (db, config, id, action, cv, uuid, d
         for (const storyToReindex of response.data.stories) {
           log(`Try to reindex story ${storyToReindex.full_slug} with ${id} ID reference`)
           updatedStoriesSlugs.push(storyToReindex.full_slug)
-
-          await indexStory({ db, config, story: storyToReindex })
+          const previous = batchStories.find(({ story }) => story.full_slug === storyToReindex.full_slug)
+          await indexRelatedStory(db, config, storyToReindex, previous)
         }
       }
 
@@ -168,6 +166,33 @@ const handleActionForRelatedStories = async (db, config, id, action, cv, uuid, d
   }
 
   return updatedStoriesSlugs
+}
+
+const indexRelatedStory = async (db, config, story, previous) => {
+  while (true) {
+    try {
+      await indexStory({
+        db,
+        config,
+        story,
+        version: { if_seq_no: previous.seqNo, if_primary_term: previous.primaryTerm }
+      })
+      return
+    } catch (error) {
+      if (error.statusCode !== 409) throw error
+      const current = await db.get({ index: config.storyblok.storiesIndex, id: previous.id })
+      previous = { id: previous.id, seqNo: current.body._seq_no, primaryTerm: current.body._primary_term }
+      const response = await createDeliveryClient(config).get('cdn/stories', {
+        cv: Date.now(),
+        per_page: 1,
+        resolve_links: 'url',
+        resolve_relations: ['block_reference.reference', 'page.parent'],
+        by_slugs: story.full_slug
+      })
+      if (!response.data.stories.length) throw new Error(`Published story ${story.full_slug} not found after index conflict`)
+      story = response.data.stories[0]
+    }
+  }
 }
 
 const handleActionForStory = async (db, config, id, action, cv, deliveryClient) => {
