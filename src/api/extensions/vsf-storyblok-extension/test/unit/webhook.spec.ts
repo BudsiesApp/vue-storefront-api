@@ -105,7 +105,7 @@ describe('shared block webhooks', () => {
       }
       expect(events).toEqual(['index', 'index', 'index', 'refresh', 'invalidate'])
       expect(mockInvalidate).toHaveBeenLastCalledWith(config.storyblok, ['storyblok_offer', 'storyblok_page-1', 'storyblok_page-2'])
-      expect(createDeliveryClient).toHaveBeenCalledTimes(2)
+      expect(createDeliveryClient).toHaveBeenCalledTimes(4)
     }
   })
 
@@ -119,7 +119,7 @@ describe('shared block webhooks', () => {
     expect(docs.get('page-1').content).not.toContain('old offer')
     events.length = 0
     await handleHook(db, config, { story_id: 42, action })
-    expect(events).toEqual(['refresh'])
+    expect(events).toEqual(['index', 'index', 'refresh'])
     expect(mockInvalidate).toHaveBeenLastCalledWith(config.storyblok, 'storyblok')
   })
 
@@ -182,5 +182,68 @@ describe('shared block webhooks', () => {
     expect(JSON.parse(docs.get('page-1').content).body.map(item => item.reference)).toEqual([uuid, secondUuid])
     expect(db.get).toHaveBeenCalledTimes(1)
     expect(reads).toBe(3)
+  })
+
+  it.each(['unpublished', 'deleted'])('prevents a delayed publication from undoing %s when the block is not searchable', async (action) => {
+    const { db, docs } = database()
+    docs.delete('offer')
+    docs.delete('page-2')
+    const unresolved = page(1, uuid)
+    docs.set('page-1', { ...unresolved, content: JSON.stringify(unresolved.content) })
+    const search = db.search.getMockImplementation()
+    let withdrawing = false
+    db.search.mockImplementation(async (query) => {
+      if (withdrawing && query.body.query.bool) return { body: { hits: { hits: [] } } }
+      return search(query)
+    })
+    let resumePublication
+    let publicationFetched
+    const publicationStarted = new Promise(resolve => { publicationFetched = resolve })
+    const publicationPaused = new Promise(resolve => { resumePublication = resolve })
+    let reads = 0
+    mockDelivery.mockImplementation(async (path) => {
+      if (path === 'cdn/stories/42') return { data: { story: offer('revised offer') } }
+      reads++
+      if (reads === 1) {
+        publicationFetched()
+        await publicationPaused
+        return { data: { stories: [page(1, offer('revised offer'))] } }
+      }
+      return { data: { stories: [page(1, uuid)] } }
+    })
+
+    const publication = handleHook(db, config, { story_id: 42, action: 'published' })
+    await publicationStarted
+    withdrawing = true
+    await handleHook(db, config, { story_id: 42, action })
+    resumePublication()
+    await publication
+    expect(JSON.parse(docs.get('page-1').content).body[1].reference).toBe(uuid)
+    expect(db.get).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a replacement page at the same slug instead of retrying another document', async () => {
+    const { db } = database()
+    const replacement = { ...page(1, uuid), id: 99 }
+    mockDelivery.mockResolvedValue({ data: { stories: [replacement] } })
+    await expect(handleHook(db, config, { story_id: 42, action: 'deleted' }))
+      .rejects.toThrow('Story identity changed for page-1')
+    expect(db.index).not.toHaveBeenCalled()
+    expect(db.get).not.toHaveBeenCalled()
+    expect(mockInvalidate).not.toHaveBeenCalled()
+  })
+
+  it('rejects a replacement page discovered after a version conflict', async () => {
+    const { db } = database()
+    const replacement = { ...page(1, uuid), id: 99 }
+    mockDelivery.mockResolvedValueOnce({ data: { stories: [page(1, uuid)] } })
+      .mockResolvedValueOnce({ data: { stories: [replacement] } })
+    db.index.mockRejectedValueOnce(Object.assign(new Error('conflict'), { statusCode: 409 }))
+
+    await expect(handleHook(db, config, { story_id: 42, action: 'deleted' }))
+      .rejects.toThrow('Story identity changed for page-1')
+    expect(db.index).toHaveBeenCalledTimes(1)
+    expect(db.get).toHaveBeenCalledTimes(1)
+    expect(mockInvalidate).not.toHaveBeenCalled()
   })
 })

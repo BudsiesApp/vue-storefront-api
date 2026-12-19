@@ -99,8 +99,10 @@ const handleHook = async (db, config, params) => {
 
   log(`Handle hook for ${action} story ${id}`)
 
+  let managementUuid
   try {
     const response = await storyblokManagementClient.get(`spaces/${config.storyblok.spaceId}/stories/${id}`)
+    managementUuid = response.data.story && response.data.story.uuid
 
     if (response.data.story && response.data.story.is_folder) {
       await fullSync(db, config)
@@ -111,7 +113,7 @@ const handleHook = async (db, config, params) => {
 
   const deliveryClient = createDeliveryClient(config)
   const { slugs: updatedStoriesSlugs, uuid } = await handleActionForStory(db, config, id, action, cv, deliveryClient)
-  const updatedRelatedStoriesSlugs = await handleActionForRelatedStories(db, config, id, action, cv, uuid, deliveryClient)
+  const updatedRelatedStoriesSlugs = await handleActionForRelatedStories(db, config, id, action, uuid || managementUuid)
 
   await db.indices.refresh({ index: config.storyblok.storiesIndex })
 
@@ -126,7 +128,7 @@ const handleHook = async (db, config, params) => {
   )
 }
 
-const handleActionForRelatedStories = async (db, config, id, action, cv, uuid, deliveryClient) => {
+const handleActionForRelatedStories = async (db, config, id, action, uuid) => {
   const size = 10
   const updatedStoriesSlugs = []
 
@@ -134,14 +136,14 @@ const handleActionForRelatedStories = async (db, config, id, action, cv, uuid, d
     case 'deleted':
     case 'unpublished':
     case 'published': {
-      let storiesToIndex = await getStoriesWithIdReference(db, config.storyblok.storiesIndex, id, uuid)
+      let storiesToIndex = await getStoriesWithIdReference(db, config.storyblok.storiesIndex, id, uuid, action !== 'published')
 
       while (storiesToIndex.length > 0) {
         const batchStories = storiesToIndex.splice(0, size)
         const batchSlugs = batchStories.map(({ story }) => story.full_slug)
 
-        const response = await deliveryClient.get('cdn/stories', {
-          cv,
+        const response = await createDeliveryClient(config).get('cdn/stories', {
+          cv: Date.now(),
           per_page: size,
           resolve_links: 'url',
           resolve_relations: ['block_reference.reference', 'page.parent'],
@@ -170,6 +172,9 @@ const handleActionForRelatedStories = async (db, config, id, action, cv, uuid, d
 
 const indexRelatedStory = async (db, config, story, previous) => {
   while (true) {
+    if (previous.id !== `${story.id}_${story.full_slug.replace(/^\/|\/$/g, '')}`) {
+      throw new Error(`Story identity changed for ${story.full_slug}`)
+    }
     try {
       await indexStory({
         db,
@@ -248,6 +253,7 @@ const handleActionForStory = async (db, config, id, action, cv, deliveryClient) 
       const stories = await getStoriesMatchedToId(db, config.storyblok.storiesIndex, id)
 
       for (const storyToDelete of stories) {
+        uuid = storyToDelete.uuid || uuid
         log(`Try to delete story ${storyToDelete.full_slug}`)
         updatedStoriesSlugs.push(storyToDelete.full_slug)
 

@@ -182,10 +182,11 @@ export const getStoriesMatchedToId = async (db, index, id) => {
   return getHitsAsStories(hits)
 }
 
-export const getStoriesWithIdReference = async (db, index, id, uuid) => {
+export const getStoriesWithIdReference = async (db, index, id, uuid, includeUnresolved = false) => {
   const references = [{ match_phrase: { content: `"id": ${id}` } }]
   if (uuid) references.push({ match_phrase: { content: `"reference": "${uuid}"` } })
-  const response = await db.search({
+  if (includeUnresolved && !uuid) references.push({ match_phrase: { content: 'reference' } })
+  const search = {
     index: index,
     size: 1000,
     seq_no_primary_term: true,
@@ -201,8 +202,26 @@ export const getStoriesWithIdReference = async (db, index, id, uuid) => {
         }
       }
     }
-  })
-  return getHits(response).hits.map(hit => ({
+  }
+  const scan = includeUnresolved && !uuid
+  if (scan) search.scroll = '1m'
+  let response = await db.search(search)
+  let hits = getHits(response).hits
+  const allHits = [...hits]
+  let scrollId = response.body._scroll_id
+  try {
+    if (scan) {
+      while (hits.length === 1000) {
+        response = await db.scroll({ scroll_id: scrollId, scroll: '1m' })
+        scrollId = response.body._scroll_id
+        hits = getHits(response).hits
+        allHits.push(...hits)
+      }
+    }
+  } finally {
+    if (scrollId) await db.clearScroll({ scroll_id: scrollId })
+  }
+  return allHits.map(hit => ({
     story: hit._source,
     id: hit._id,
     seqNo: hit._seq_no,
