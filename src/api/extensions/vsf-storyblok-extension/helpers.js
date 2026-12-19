@@ -115,7 +115,9 @@ export const cacheInvalidate = async (config, tag) => {
     const response = await rp({
       uri
     })
-    log('Invalidated cache ✅')
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      log('Invalidated cache ✅')
+    }
     return response.statusCode
   }
 }
