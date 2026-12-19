@@ -179,7 +179,9 @@ export const getStoriesMatchedToId = async (db, index, id) => {
   return getHitsAsStories(hits)
 }
 
-export const getStoriesWithIdReference = async (db, index, id) => {
+export const getStoriesWithIdReference = async (db, index, id, uuid) => {
+  const references = [{ match_phrase: { content: `"id": ${id}` } }]
+  if (uuid) references.push({ match_phrase: { content: `"reference": "${uuid}"` } })
   const response = await db.search({
     index: index,
     size: 1000,
@@ -187,8 +189,9 @@ export const getStoriesWithIdReference = async (db, index, id) => {
       query: {
         constant_score: {
           filter: {
-            match_phrase: {
-              'content': `"id": ${id}`
+            bool: {
+              should: references,
+              minimum_should_match: 1
             }
           }
         }
