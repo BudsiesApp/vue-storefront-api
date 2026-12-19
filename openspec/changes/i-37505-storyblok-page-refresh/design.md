@@ -20,5 +20,6 @@ Keep the published page in Storyblok authoritative for layout, other blocks and 
 
 ## Risks / Trade-offs
 
+- Freshness starts with the next request to the storefront server for each affected page after webhook processing. Internal navigation in an open tab can reuse a page from the storefront's Vuex store without contacting the server. That tab can still show a withdrawn offer or omit a restored one. Refreshing this client-side state is outside the API change.
 - A widely shared block adds delivery requests and one index refresh on withdrawal. Reusing the existing batches of ten bounds each request. The related lookup retains its existing 1,000-hit limit; a block referenced beyond that limit would require pagination.
 - The refresh relies on Storyblok returning current published pages for the requested slugs. Keep the existing cache version and webhook error handling. A full synchronization remains a separate operation.
