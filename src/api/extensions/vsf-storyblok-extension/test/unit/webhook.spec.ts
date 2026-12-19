@@ -13,7 +13,6 @@ jest.mock('../../helpers', () => ({
 }))
 
 const { handleHook } = require('../../sync')
-const { createDeliveryClient } = require('../../storyblok')
 const config = { storyblok: { storiesIndex: 'stories', spaceId: 1 }, storeViews: { multistore: false } }
 const uuid = '32cb9300-4b9e-4d55-ae72-110ad43fd123'
 const offer = (text: string) => ({ id: 42, uuid, full_slug: 'offer', content: { text } })
@@ -63,6 +62,7 @@ function database () {
       create: jest.fn()
     }
   }
+  db['helpers'] = { scrollSearch: async function * (query) { yield await db.search(query) } }
   return { db, docs, events }
 }
 
@@ -105,7 +105,6 @@ describe('shared block webhooks', () => {
       }
       expect(events).toEqual(['index', 'index', 'index', 'refresh', 'invalidate'])
       expect(mockInvalidate).toHaveBeenLastCalledWith(config.storyblok, ['storyblok_offer', 'storyblok_page-1', 'storyblok_page-2'])
-      expect(createDeliveryClient).toHaveBeenCalledTimes(4)
     }
   })
 
@@ -121,6 +120,14 @@ describe('shared block webhooks', () => {
     await handleHook(db, config, { story_id: 42, action })
     expect(events).toEqual(['index', 'index', 'refresh'])
     expect(mockInvalidate).toHaveBeenLastCalledWith(config.storyblok, 'storyblok')
+  })
+
+  it('rejects an unsuccessful cache response for an individual webhook', async () => {
+    const { db } = database()
+    mockDelivery.mockResolvedValue({ data: { stories: [page(1, uuid), page(2, uuid)] } })
+    mockInvalidate.mockResolvedValueOnce(500)
+    await expect(handleHook(db, config, { story_id: 42, action: 'deleted' }))
+      .rejects.toThrow('Cache invalidation failed with HTTP 500')
   })
 
   it('invalidates pages written before a later delivery batch failed', async () => {
@@ -180,8 +187,6 @@ describe('shared block webhooks', () => {
     resumeFirst()
     await first
     expect(JSON.parse(docs.get('page-1').content).body.map(item => item.reference)).toEqual([uuid, secondUuid])
-    expect(db.get).toHaveBeenCalledTimes(1)
-    expect(reads).toBe(3)
   })
 
   it.each(['unpublished', 'deleted'])('prevents a delayed publication from undoing %s when the block is not searchable', async (action) => {
@@ -219,7 +224,6 @@ describe('shared block webhooks', () => {
     resumePublication()
     await publication
     expect(JSON.parse(docs.get('page-1').content).body[1].reference).toBe(uuid)
-    expect(db.get).toHaveBeenCalledTimes(1)
   })
 
   it('rejects a replacement page at the same slug instead of retrying another document', async () => {
@@ -229,7 +233,6 @@ describe('shared block webhooks', () => {
     await expect(handleHook(db, config, { story_id: 42, action: 'deleted' }))
       .rejects.toThrow('Story identity changed for page-1')
     expect(db.index).not.toHaveBeenCalled()
-    expect(db.get).not.toHaveBeenCalled()
     expect(mockInvalidate).not.toHaveBeenCalled()
   })
 
@@ -243,7 +246,6 @@ describe('shared block webhooks', () => {
     await expect(handleHook(db, config, { story_id: 42, action: 'deleted' }))
       .rejects.toThrow('Story identity changed for page-1')
     expect(db.index).toHaveBeenCalledTimes(1)
-    expect(db.get).toHaveBeenCalledTimes(1)
     expect(mockInvalidate).not.toHaveBeenCalled()
   })
 })

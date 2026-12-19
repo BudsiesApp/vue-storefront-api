@@ -10,7 +10,7 @@ Keep the published page in Storyblok authoritative for layout, other blocks and 
 
 ## Decisions
 
-1. **Reuse the related story refresh for all three actions.** After processing the changed story, look up related pages in the stories index. Deleting the block's own document leaves the copies inside those pages searchable. Fetch their published versions in the existing slug batches with the webhook's cache version (`cv`), link and relation settings. Use `indexStory` to replace each copy. This avoids traversing and editing nested page content or fetching a deleted block. The storefront renders children only for a reference with content.
+1. **Reuse the related story refresh for all three actions.** After processing the changed story, look up related pages in the stories index. Deleting the block's own document leaves the copies inside those pages searchable. Fetch their published versions in slug batches with fresh cache versions and the existing link and relation settings. Use `indexStory` to replace each copy. This avoids traversing and editing nested page content or fetching a deleted block. The storefront renders children only for a reference with content.
 
 2. **Isolate delivery reads.** Version 4.5.8 of `storyblok-js-client` retains previously resolved stories by UUID on the client instance, even with response caching disabled. Use a fresh delivery client for the changed story and for each related-page batch, with a new cache version per batch. A block withdrawn during a publication cannot then be restored from that publication's earlier client-side relation cache. Leave the management client and full sync path alone.
 

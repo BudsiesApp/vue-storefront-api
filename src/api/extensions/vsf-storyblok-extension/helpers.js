@@ -115,10 +115,8 @@ export const cacheInvalidate = async (config, tag) => {
     const response = await rp({
       uri
     })
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw new Error(`Cache invalidation failed with HTTP ${response.statusCode}`)
-    }
     log('Invalidated cache ✅')
+    return response.statusCode
   }
 }
 
@@ -203,23 +201,14 @@ export const getStoriesWithIdReference = async (db, index, id, uuid, includeUnre
       }
     }
   }
-  const scan = includeUnresolved && !uuid
-  if (scan) search.scroll = '1m'
-  let response = await db.search(search)
-  let hits = getHits(response).hits
-  const allHits = [...hits]
-  let scrollId = response.body._scroll_id
-  try {
-    if (scan) {
-      while (hits.length === 1000) {
-        response = await db.scroll({ scroll_id: scrollId, scroll: '1m' })
-        scrollId = response.body._scroll_id
-        hits = getHits(response).hits
-        allHits.push(...hits)
-      }
+  const allHits = []
+  if (includeUnresolved && !uuid) {
+    for await (const response of db.helpers.scrollSearch(search)) {
+      allHits.push(...getHits(response).hits)
     }
-  } finally {
-    if (scrollId) await db.clearScroll({ scroll_id: scrollId })
+  } else {
+    const response = await db.search(search)
+    allHits.push(...getHits(response).hits)
   }
   return allHits.map(hit => ({
     story: hit._source,

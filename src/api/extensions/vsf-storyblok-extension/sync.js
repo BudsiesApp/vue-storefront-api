@@ -19,8 +19,11 @@ function getCacheTagsByStoriesSlugs (slugs) {
 
 async function indexStory ({ db, config, story, version }) {
   const transformedStory = transformStory(config.storyblok.storiesIndex, story)
+  if (version && version.id !== transformedStory.id) {
+    throw new Error(`Story identity changed for ${story.full_slug}`)
+  }
 
-  await db.index({ ...transformedStory, ...version })
+  await db.index({ ...transformedStory, ...(version && { if_seq_no: version.seqNo, if_primary_term: version.primaryTerm }) })
 
   log(`Story ${story.full_slug} was indexed`)
 }
@@ -111,13 +114,12 @@ const handleHook = async (db, config, params) => {
     }
   } catch (e) { }
 
-  const deliveryClient = createDeliveryClient(config)
-  const { slugs: updatedStoriesSlugs, uuid } = await handleActionForStory(db, config, id, action, cv, deliveryClient)
+  const { slugs: updatedStoriesSlugs, uuid } = await handleActionForStory(db, config, id, action, cv)
   const updatedRelatedStoriesSlugs = await handleActionForRelatedStories(db, config, id, action, uuid || managementUuid)
 
   await db.indices.refresh({ index: config.storyblok.storiesIndex })
 
-  await cacheInvalidate(
+  const status = await cacheInvalidate(
     config.storyblok,
     action === 'unpublished' || action === 'deleted' ? 'storyblok' : getCacheTagsByStoriesSlugs(
       [
@@ -126,7 +128,18 @@ const handleHook = async (db, config, params) => {
       ]
     )
   )
+  if (status !== undefined && (status < 200 || status >= 300)) {
+    throw new Error(`Cache invalidation failed with HTTP ${status}`)
+  }
 }
+
+const getRelatedStories = (config, slugs) => createDeliveryClient(config).get('cdn/stories', {
+  cv: Date.now(),
+  per_page: 10,
+  resolve_links: 'url',
+  resolve_relations: ['block_reference.reference', 'page.parent'],
+  by_slugs: slugs.join()
+})
 
 const handleActionForRelatedStories = async (db, config, id, action, uuid) => {
   const size = 10
@@ -142,13 +155,7 @@ const handleActionForRelatedStories = async (db, config, id, action, uuid) => {
         const batchStories = storiesToIndex.splice(0, size)
         const batchSlugs = batchStories.map(({ story }) => story.full_slug)
 
-        const response = await createDeliveryClient(config).get('cdn/stories', {
-          cv: Date.now(),
-          per_page: size,
-          resolve_links: 'url',
-          resolve_relations: ['block_reference.reference', 'page.parent'],
-          by_slugs: batchSlugs.join()
-        })
+        const response = await getRelatedStories(config, batchSlugs)
 
         for (const storyToReindex of response.data.stories) {
           log(`Try to reindex story ${storyToReindex.full_slug} with ${id} ID reference`)
@@ -172,41 +179,33 @@ const handleActionForRelatedStories = async (db, config, id, action, uuid) => {
 
 const indexRelatedStory = async (db, config, story, previous) => {
   while (true) {
-    if (previous.id !== `${story.id}_${story.full_slug.replace(/^\/|\/$/g, '')}`) {
-      throw new Error(`Story identity changed for ${story.full_slug}`)
-    }
     try {
       await indexStory({
         db,
         config,
         story,
-        version: { if_seq_no: previous.seqNo, if_primary_term: previous.primaryTerm }
+        version: previous
       })
       return
     } catch (error) {
       if (error.statusCode !== 409) throw error
       const current = await db.get({ index: config.storyblok.storiesIndex, id: previous.id })
       previous = { id: previous.id, seqNo: current.body._seq_no, primaryTerm: current.body._primary_term }
-      const response = await createDeliveryClient(config).get('cdn/stories', {
-        cv: Date.now(),
-        per_page: 1,
-        resolve_links: 'url',
-        resolve_relations: ['block_reference.reference', 'page.parent'],
-        by_slugs: story.full_slug
-      })
+      const response = await getRelatedStories(config, [story.full_slug])
       if (!response.data.stories.length) throw new Error(`Published story ${story.full_slug} not found after index conflict`)
       story = response.data.stories[0]
     }
   }
 }
 
-const handleActionForStory = async (db, config, id, action, cv, deliveryClient) => {
+const handleActionForStory = async (db, config, id, action, cv) => {
   const updatedStoriesSlugs = []
   let uuid
 
   switch (action) {
     case 'published': {
       let storiesToPublish = []
+      const deliveryClient = createDeliveryClient(config)
 
       const response = await deliveryClient.get(`cdn/stories/${id}`, {
         cv,
