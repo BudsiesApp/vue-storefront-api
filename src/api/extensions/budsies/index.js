@@ -1084,6 +1084,28 @@ module.exports = ({ config, db }) => {
   });
 
   budsiesApi.post('/plushie-reminders', (req, res) => {
+    if (process.env.DEFAULT_STORE_ID === '1') {
+      const client = Magento2Client(multiStoreConfig(config.magento2.api, req));
+
+      client.addMethods('budsies', (restClient) => ({
+        sendPlushieReminderRequest: () => restClient.post('/plushie_reminders', {
+          customerEmail: req.body.customerEmail,
+          remindDate: req.body.remindDate
+        })
+      }));
+
+      client.budsies.sendPlushieReminderRequest().then((result) => {
+        if (Array.isArray(result) && result.length === 0) {
+          return apiStatus(res, true, 200);
+        }
+        apiStatus(res, 'Unexpected reminder response', 502);
+      }).catch(err => {
+        const code = err.code;
+        apiStatus(res, err, code >= 400 && code <= 599 ? code : 500);
+      });
+      return;
+    }
+
     const client = Magento1Client(multiStoreConfig(config.magento1.api, req));
 
     client.addMethods('budsies', (restClient) => {
