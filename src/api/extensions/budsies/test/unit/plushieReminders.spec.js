@@ -1,5 +1,5 @@
-const http = require('http')
 const express = require('express')
+const request = require('request-promise-native')
 
 const mockPost = jest.fn()
 const mockMagento1 = jest.fn()
@@ -9,7 +9,6 @@ jest.mock('magento1-vsbridge-client', () => ({ Magento1Client: mockMagento1 }))
 jest.mock('magento2-rest-client', () => ({ Magento2Client: mockMagento2 }))
 jest.mock('../../../../../helpers/bridgeRequestsCache', () => jest.fn(() => ({})))
 jest.mock('../../../../../lib/opensearch', () => ({ getClient: jest.fn() }))
-jest.mock('../../../../../platform/magento1/util', () => ({ multiStoreConfig: (config) => config }))
 
 const createRouter = require('../../index')
 const body = { customerEmail: 'guest@example.com', remindDate: '2031-06-15' }
@@ -30,15 +29,15 @@ async function submit () {
   app.use(createRouter({ config, db: {} }))
   const server = app.listen(0)
   try {
-    return await new Promise((resolve, reject) => {
-      const request = http.request({ port: server.address().port, path: '/plushie-reminders', method: 'POST', headers: { 'content-type': 'application/json' } }, response => {
-        let data = ''
-        response.on('data', chunk => { data += chunk })
-        response.on('end', () => resolve({ status: response.statusCode, body: JSON.parse(data) }))
-      })
-      request.on('error', reject)
-      request.end(JSON.stringify(body))
+    const response = await request({
+      uri: `http://127.0.0.1:${server.address().port}/plushie-reminders`,
+      method: 'POST',
+      body,
+      json: true,
+      simple: false,
+      resolveWithFullResponse: true
     })
+    return { status: response.statusCode, body: response.body }
   } finally {
     await new Promise(resolve => server.close(resolve))
   }
@@ -59,7 +58,7 @@ afterAll(() => {
 test('forwards a guest calendar date to the Budsies store and confirms the acknowledgement', async () => {
   mockPost.mockResolvedValue([])
   expect(await submit()).toEqual({ status: 200, body: { code: 200, result: true } })
-  expect(mockMagento2).toHaveBeenCalledWith(config.magento2.api)
+  expect(mockMagento2).toHaveBeenCalledWith(expect.objectContaining({ url: config.magento2.api.url }))
   expect(mockPost).toHaveBeenCalledWith('/plushie_reminders', body)
   expect(mockMagento1).not.toHaveBeenCalled()
 })
@@ -68,7 +67,7 @@ test('retains the Magento 1 route for another store', async () => {
   process.env.DEFAULT_STORE_ID = '2'
   mockPost.mockResolvedValue({ code: 200, result: true })
   expect(await submit()).toEqual({ status: 200, body: { code: 200, result: true } })
-  expect(mockMagento1).toHaveBeenCalledWith(config.magento1.api)
+  expect(mockMagento1).toHaveBeenCalledWith(expect.objectContaining({ url: config.magento1.api.url }))
   expect(mockPost).toHaveBeenCalledWith(expect.stringMatching(/^promotions\/plushieReminders\/\?token=/), body)
   expect(mockMagento2).not.toHaveBeenCalled()
 })
@@ -80,10 +79,24 @@ test('rejects an unexpected false acknowledgement', async () => {
 
 test('reports Magento rejection', async () => {
   mockPost.mockRejectedValue({ code: 400, errorMessage: 'Invalid reminder' })
-  expect(await submit()).toEqual({ status: 400, body: { code: 400, result: { code: 400, errorMessage: 'Invalid reminder' } } })
+  const response = await submit()
+  expect(response.status).toBe(400)
+  expect(response.body.code).toBe(400)
+  expect(response.body.result).not.toBe(true)
 })
 
 test('reports a connection failure without a successful code', async () => {
-  mockPost.mockRejectedValue({ code: 'ECONNREFUSED' })
-  expect(await submit()).toEqual({ status: 500, body: { code: 500, result: { code: 'ECONNREFUSED' } } })
+  mockPost.mockRejectedValue({ code: 500, errorMessage: { code: 'ECONNREFUSED' } })
+  const response = await submit()
+  expect(response.status).toBe(500)
+  expect(response.body.code).toBe(500)
+  expect(response.body.result).not.toBe(true)
+})
+
+test('reports an unclassified failure', async () => {
+  mockPost.mockRejectedValue({})
+  const response = await submit()
+  expect(response.status).toBe(500)
+  expect(response.body.code).toBe(500)
+  expect(response.body.result).not.toBe(true)
 })

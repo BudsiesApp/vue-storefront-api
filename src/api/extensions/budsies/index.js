@@ -1100,8 +1100,8 @@ module.exports = ({ config, db }) => {
         }
         apiStatus(res, 'Unexpected reminder response', 502);
       }).catch(err => {
-        const code = Number(err.code);
-        apiStatus(res, err, Number.isInteger(code) && code >= 400 && code <= 599 ? code : 500);
+        const code = err.code;
+        apiStatus(res, err, code >= 400 && code <= 599 ? code : 500);
       });
       return;
     }
