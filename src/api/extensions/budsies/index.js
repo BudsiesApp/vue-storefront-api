@@ -1383,6 +1383,48 @@ module.exports = ({ config, db }) => {
     });
   });
 
+  budsiesApi.get('/customers/me/gift-entitlements', (req, res) => {
+    const client = Magento2Client(multiStoreConfig(config.magento2.api, req));
+
+    client.addMethods('budsies', (restClient) => {
+      let module = {};
+
+      module.getGiftEntitlements = function () {
+        return restClient.get('/customers/me/gift-entitlements', getToken(req));
+      }
+
+      return module;
+    });
+
+    client.budsies.getGiftEntitlements().then((result) => {
+      apiStatus(res, result, 200);
+    }).catch(err => {
+      apiStatus(res, err, err.code);
+    });
+  });
+
+  budsiesApi.post('/customers/me/gift-entitlements/:entitlementId(\\d+)/redeem', (req, res) => {
+    const client = Magento2Client(multiStoreConfig(config.magento2.api, req));
+
+    client.addMethods('budsies', (restClient) => {
+      let module = {};
+
+      module.redeemGiftEntitlement = function () {
+        const url = `/customers/me/gift-entitlements/${req.params.entitlementId}/redeem`;
+
+        return restClient.post(url, req.body, getToken(req));
+      }
+
+      return module;
+    });
+
+    client.budsies.redeemGiftEntitlement().then((result) => {
+      apiStatus(res, result, 200);
+    }).catch(err => {
+      apiStatus(res, err, err.code);
+    });
+  });
+
   budsiesApi.get('/customers/me/orders', async (req, res) => {
     const client = Magento2Client(multiStoreConfig(config.magento2.api, req));
 
