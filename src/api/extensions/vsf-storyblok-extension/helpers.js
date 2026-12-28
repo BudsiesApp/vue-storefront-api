@@ -112,10 +112,13 @@ export const cacheInvalidate = async (config, tag) => {
   if (config.invalidate) {
     const uri = config.invalidate.replace('{{tag}}', tag)
     log(`Invalidating cache... (${uri})`)
-    await rp({
+    const response = await rp({
       uri
     })
-    log('Invalidated cache ✅')
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      log('Invalidated cache ✅')
+    }
+    return response.statusCode
   }
 }
 
@@ -179,24 +182,42 @@ export const getStoriesMatchedToId = async (db, index, id) => {
   return getHitsAsStories(hits)
 }
 
-export const getStoriesWithIdReference = async (db, index, id) => {
-  const response = await db.search({
+export const getStoriesWithIdReference = async (db, index, id, uuid, includeUnresolved = false) => {
+  const references = [{ match_phrase: { content: `"id": ${id}` } }]
+  if (uuid) references.push({ match_phrase: { content: `"reference": "${uuid}"` } })
+  if (includeUnresolved && !uuid) references.push({ match_phrase: { content: 'reference' } })
+  const search = {
     index: index,
     size: 1000,
+    seq_no_primary_term: true,
     body: {
       query: {
         constant_score: {
           filter: {
-            match_phrase: {
-              'content': `"id": ${id}`
+            bool: {
+              should: references,
+              minimum_should_match: 1
             }
           }
         }
       }
     }
-  })
-  const hits = getHits(response)
-  return getHitsAsStories(hits)
+  }
+  const allHits = []
+  if (includeUnresolved && !uuid) {
+    for await (const response of db.helpers.scrollSearch(search)) {
+      allHits.push(...getHits(response).hits)
+    }
+  } else {
+    const response = await db.search(search)
+    allHits.push(...getHits(response).hits)
+  }
+  return allHits.map(hit => ({
+    story: hit._source,
+    id: hit._id,
+    seqNo: hit._seq_no,
+    primaryTerm: hit._primary_term
+  }))
 }
 
 export const validateEditor = (config, params) => {
