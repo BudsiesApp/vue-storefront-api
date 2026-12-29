@@ -99,6 +99,35 @@ module.exports = ({ config, db }) => {
     }
   });
 
+  budsiesApi.get('/social-profiles', async (req, res) => {
+    const query = {
+      index: adjustIndexName(config.opensearch.index, 'social_profile'),
+      size: 50,
+      allow_partial_search_results: false,
+      _source: [
+        'id',
+        'network',
+        'is_enabled',
+        'profile_url',
+        'subscribers_count',
+        'display_subscribers',
+        'position'
+      ],
+      body: { query: { match_all: {} } }
+    };
+
+    try {
+      const response = await opensearch.search(query);
+      apiStatus(res, response.body.hits.hits.map(hit => hit._source));
+    } catch (error) {
+      console.error('Social profile search failed', {
+        errorType: error.name,
+        statusCode: error.statusCode
+      });
+      apiStatus(res, 'Unable to load social profiles', 500);
+    }
+  });
+
   budsiesApi.post('/dongler-book-requests', (req, res) => {
     const client = Magento2Client(multiStoreConfig(config.magento2.api, req));
 
@@ -613,6 +642,28 @@ module.exports = ({ config, db }) => {
     })
   });
 
+  budsiesApi.get('/shipping-and-tax-rates', (req, res) => {
+    const client = Magento2Client(multiStoreConfig(config.magento2.api, req));
+
+    client.addMethods('budsies', (restClient) => {
+      const module = {};
+      module.getShippingAndTaxRates = function () {
+        const params = new URLSearchParams();
+        ['sku', 'countryId', 'minQty', 'maxQty', 'upgradeSku'].forEach(key => {
+          if (req.query[key] !== undefined) params.append(key, req.query[key]);
+        });
+        return restClient.get(`/budsies/shipping-and-tax-rates?${params.toString()}`);
+      }
+      return module;
+    });
+
+    client.budsies.getShippingAndTaxRates().then(result => {
+      apiStatus(res, result, 200);
+    }).catch(err => {
+      apiStatus(res, err, err.code);
+    });
+  });
+
   budsiesApi.get('/settings/retrieve', (req, res) => {
     const client = Magento2Client(multiStoreConfig(config.magento2.api, req));
 
@@ -1062,6 +1113,28 @@ module.exports = ({ config, db }) => {
   });
 
   budsiesApi.post('/plushie-reminders', (req, res) => {
+    if (process.env.DEFAULT_STORE_ID === '1') {
+      const client = Magento2Client(multiStoreConfig(config.magento2.api, req));
+
+      client.addMethods('budsies', (restClient) => ({
+        sendPlushieReminderRequest: () => restClient.post('/plushie_reminders', {
+          customerEmail: req.body.customerEmail,
+          remindDate: req.body.remindDate
+        })
+      }));
+
+      client.budsies.sendPlushieReminderRequest().then((result) => {
+        if (Array.isArray(result) && result.length === 0) {
+          return apiStatus(res, true, 200);
+        }
+        apiStatus(res, 'Unexpected reminder response', 502);
+      }).catch(err => {
+        const code = err.code;
+        apiStatus(res, err, code >= 400 && code <= 599 ? code : 500);
+      });
+      return;
+    }
+
     const client = Magento1Client(multiStoreConfig(config.magento1.api, req));
 
     client.addMethods('budsies', (restClient) => {
